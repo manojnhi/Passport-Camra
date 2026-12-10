@@ -33,6 +33,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -117,11 +118,16 @@ class MainActivity : ComponentActivity() {
     private var mode = "online"
     private var lanBase = ""
     private var lanToken = ""
+    private var lanPub = ""      // the shop PC's public key (from the offline link, p=...) - photos are locked with it
+    private var lastErr = ""     // reason text sent back by the shop PC when it refuses a photo
     private val sessionId = java.lang.Long.toHexString(System.currentTimeMillis())
     private lateinit var modeOnBtn: Button
     private lateinit var modeOffBtn: Button
     private lateinit var testBtn: Button
     private lateinit var hintView: TextView
+    private lateinit var settingsScroll: ScrollView
+    private lateinit var onlineStat: TextView
+    private lateinit var offlineStat: TextView
 
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res[Manifest.permission.CAMERA] == true || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera()
@@ -168,6 +174,7 @@ class MainActivity : ComponentActivity() {
         mode = prefs.getString("mode", "online") ?: "online"
         lanBase = prefs.getString("lanBase", "") ?: ""
         lanToken = prefs.getString("lanToken", "") ?: ""
+        lanPub = prefs.getString("lanPub", "") ?: ""
 
         val match = ViewGroup.LayoutParams.MATCH_PARENT
         val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -281,12 +288,13 @@ class MainActivity : ComponentActivity() {
         root.addView(gal, lpG)
 
         // ---- settings panel ----
+        settingsScroll = ScrollView(this)
+        settingsScroll.setBackgroundColor(Color.parseColor("#F20f172a"))
+        settingsScroll.isClickable = true
+        settingsScroll.visibility = View.GONE
         settingsPanel = LinearLayout(this)
         settingsPanel.orientation = LinearLayout.VERTICAL
-        settingsPanel.setBackgroundColor(Color.parseColor("#F20f172a"))
         settingsPanel.setPadding(dp(24), dp(56), dp(24), dp(24))
-        settingsPanel.isClickable = true
-        settingsPanel.visibility = View.GONE
 
         val title = TextView(this)
         title.text = "Settings"
@@ -321,24 +329,43 @@ class MainActivity : ComponentActivity() {
         lpRow.bottomMargin = dp(10)
         settingsPanel.addView(modeRow, lpRow)
 
-        val paste = Button(this)
-        paste.text = "Paste QR link"
-        paste.setOnClickListener { linkDialog() }
-        settingsPanel.addView(paste, LinearLayout.LayoutParams(match, dp(50)))
+        // ---- ONLINE link (internet relay) ----
+        onlineStat = TextView(this)
+        onlineStat.textSize = 12f
+        onlineStat.setPadding(0, dp(4), 0, dp(2))
+        settingsPanel.addView(onlineStat)
+        val onRow = LinearLayout(this)
+        onRow.orientation = LinearLayout.HORIZONTAL
+        val pasteOn = Button(this)
+        pasteOn.text = "Paste ONLINE link"
+        pasteOn.setOnClickListener { linkDialog("online") }
+        onRow.addView(pasteOn, LinearLayout.LayoutParams(0, dp(48), 1f))
+        val unOn = Button(this)
+        unOn.text = "Unlink"
+        unOn.setOnClickListener { unlink("online") }
+        val lpUnOn = LinearLayout.LayoutParams(dp(96), dp(48))
+        lpUnOn.leftMargin = dp(8)
+        onRow.addView(unOn, lpUnOn)
+        settingsPanel.addView(onRow, LinearLayout.LayoutParams(match, wrap))
 
-        val unlink = Button(this)
-        unlink.text = "Unlink shop QR"
-        unlink.setOnClickListener {
-            topic = ""
-            key = ""
-            lanBase = ""
-            lanToken = ""
-            prefs.edit().remove("topic").remove("key").remove("lanBase").remove("lanToken").apply()
-            refreshStatus()
-        }
-        val lpM = LinearLayout.LayoutParams(match, dp(50))
-        lpM.topMargin = dp(8)
-        settingsPanel.addView(unlink, lpM)
+        // ---- OFFLINE link (same WiFi, straight to the shop PC) ----
+        offlineStat = TextView(this)
+        offlineStat.textSize = 12f
+        offlineStat.setPadding(0, dp(12), 0, dp(2))
+        settingsPanel.addView(offlineStat)
+        val offRow = LinearLayout(this)
+        offRow.orientation = LinearLayout.HORIZONTAL
+        val pasteOff = Button(this)
+        pasteOff.text = "Paste OFFLINE link"
+        pasteOff.setOnClickListener { linkDialog("offline") }
+        offRow.addView(pasteOff, LinearLayout.LayoutParams(0, dp(48), 1f))
+        val unOff = Button(this)
+        unOff.text = "Unlink"
+        unOff.setOnClickListener { unlink("offline") }
+        val lpUnOff = LinearLayout.LayoutParams(dp(96), dp(48))
+        lpUnOff.leftMargin = dp(8)
+        offRow.addView(unOff, lpUnOff)
+        settingsPanel.addView(offRow, LinearLayout.LayoutParams(match, wrap))
 
         testBtn = Button(this)
         testBtn.text = "Test offline connection"
@@ -369,13 +396,14 @@ class MainActivity : ComponentActivity() {
         close.setOnClickListener { showSettings(false) }
         settingsPanel.addView(close, LinearLayout.LayoutParams(match, dp(52)))
 
-        root.addView(settingsPanel, FrameLayout.LayoutParams(match, match))
+        settingsScroll.addView(settingsPanel, FrameLayout.LayoutParams(match, wrap))
+        root.addView(settingsScroll, FrameLayout.LayoutParams(match, match))
 
         setContentView(root)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (settingsPanel.visibility == View.VISIBLE) {
+                if (settingsScroll.visibility == View.VISIBLE) {
                     showSettings(false)
                 } else {
                     isEnabled = false
@@ -405,7 +433,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showSettings(show: Boolean) {
-        settingsPanel.visibility = if (show) View.VISIBLE else View.GONE
+        settingsScroll.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     private fun say(text: String, color: String = "#9fb3cf") {
@@ -518,21 +546,27 @@ class MainActivity : ComponentActivity() {
         return Pair(t, k)
     }
 
-    // Accepts the online link (https://.../sender.html#t=..&k=..) and the offline link (http://192.168.x.x:5006/send#m=lan&k=..)
-    // Result: Triple(isOnline, topic-or-address, key-or-token)
-    private fun parseAny(text: String): Triple<Boolean, String, String>? {
+    private fun isOfflineLink(text: String): Boolean {
+        return Regex("[#&]m=lan(&|\$)").containsMatchIn(text.trim())
+    }
+
+    // Offline link:  http://192.168.x.x:5006/send#m=lan&k=<token>&p=<PC public key>
+    // Result: Triple(address, token, pcPublicKey). pcPublicKey is "" when the link is an old one without a key.
+    private fun parseOffline(text: String): Triple<String, String, String>? {
         val s0 = text.trim()
-        if (Regex("[#&]m=lan(&|\$)").containsMatchIn(s0)) {
-            val base = Regex("(https?://[^/\\s#?]+)").find(s0)?.groupValues?.get(1) ?: return null
-            val tok = Regex("[#&]k=([A-Za-z0-9_-]{8,64})").find(s0)?.groupValues?.get(1) ?: return null
-            return Triple(false, base, tok)
+        if (!isOfflineLink(s0)) return null
+        val base = Regex("(https?://[^/\\s#?]+)").find(s0)?.groupValues?.get(1) ?: return null
+        val tok = Regex("[#&]k=([A-Za-z0-9_-]{8,64})").find(s0)?.groupValues?.get(1) ?: return null
+        val pub = Regex("[#&]p=([A-Za-z0-9_-]{43})").find(s0)?.groupValues?.get(1) ?: ""
+        if (pub.isNotEmpty()) {
+            val raw = b64uDecode(pub)
+            if (raw == null || raw.size != 32) return Triple(base, tok, "")
         }
-        val p = parseLink(s0) ?: return null
-        return Triple(true, p.first, p.second)
+        return Triple(base, tok, pub)
     }
 
     private fun linked(): Boolean {
-        return if (mode == "offline") lanBase.isNotEmpty() && lanToken.isNotEmpty() else topic.isNotEmpty() && key.isNotEmpty()
+        return if (mode == "offline") lanBase.isNotEmpty() && lanToken.isNotEmpty() && lanPub.isNotEmpty() else topic.isNotEmpty() && key.isNotEmpty()
     }
 
     private fun setMode(m: String) {
@@ -548,32 +582,71 @@ class MainActivity : ComponentActivity() {
         modeOffBtn.setBackgroundColor(Color.parseColor(if (off) "#15803d" else "#334155"))
         testBtn.visibility = if (off) View.VISIBLE else View.GONE
         hintView.text = if (off) {
-            "Offline mode: no internet needed. The phone and the shop PC must be on the same WiFi (or the PC on this phone's hotspot). On the shop PC open the QR window, choose Offline, tap 'Copy link', send that link to this phone (for example by WhatsApp), copy it here, then tap 'Paste QR link'. If the PC's WiFi address changes, copy and paste the link again. Photos are not encrypted in this mode (local network only)."
+            "Offline mode: no internet needed. The phone and the shop PC must be on the same WiFi (or the PC on this phone's hotspot). On the shop PC open the QR window, choose Offline, tap 'Copy link', send that link to this phone (for example by WhatsApp), copy it here, then tap 'Paste OFFLINE link'. If the PC's WiFi address changes or you press 'Create new QR', copy and paste the link again. Photos are locked (encrypted) before they leave the phone."
         } else {
-            "Online mode: on the shop PC open the QR window and tap 'Copy link'. Send that link to this phone (for example by WhatsApp), copy it here, then tap 'Paste QR link'. After that it works on any network, including mobile data."
+            "Online mode: on the shop PC open the QR window and tap 'Copy link'. Send that link to this phone (for example by WhatsApp), copy it here, then tap 'Paste ONLINE link'. After that it works on any network, including mobile data."
         }
     }
 
+    private fun refreshLinks() {
+        runOnUiThread {
+            val onOk = topic.isNotEmpty() && key.isNotEmpty()
+            onlineStat.text = if (onOk) "\u25CF ONLINE link: saved" else "\u25CB ONLINE link: not saved yet"
+            onlineStat.setTextColor(Color.parseColor(if (onOk) "#4ade80" else "#fbbf24"))
+            val offOk = lanBase.isNotEmpty() && lanToken.isNotEmpty() && lanPub.isNotEmpty()
+            offlineStat.text = if (offOk) "\u25CF OFFLINE link: saved ($lanBase)"
+            else if (lanBase.isNotEmpty() && lanToken.isNotEmpty()) "\u25CB OFFLINE link: old link without key - paste it again"
+            else "\u25CB OFFLINE link: not saved yet"
+            offlineStat.setTextColor(Color.parseColor(if (offOk) "#4ade80" else "#fbbf24"))
+        }
+    }
+
+    private fun unlink(kind: String) {
+        if (kind == "online") {
+            topic = ""
+            key = ""
+            prefs.edit().remove("topic").remove("key").apply()
+        } else {
+            lanBase = ""
+            lanToken = ""
+            lanPub = ""
+            prefs.edit().remove("lanBase").remove("lanToken").remove("lanPub").apply()
+        }
+        refreshStatus()
+    }
+
     private fun refreshStatus() {
+        refreshLinks()
         if (mode == "offline") {
-            if (lanBase.isNotEmpty() && lanToken.isNotEmpty()) {
+            if (lanBase.isNotEmpty() && lanToken.isNotEmpty() && lanPub.isNotEmpty()) {
                 say("\u25CF Offline mode: linked to the shop PC ($lanBase). Same WiFi needed.", "#4ade80")
+            } else if (lanBase.isNotEmpty() && lanToken.isNotEmpty()) {
+                say("Offline link is old (it has no lock key). In the tool tap 'Copy link' again and tap 'Paste OFFLINE link'.", "#fbbf24")
             } else {
-                say("Offline mode: not linked yet. In the tool's QR window choose Offline, tap 'Copy link', then 'Paste QR link' here.", "#fbbf24")
+                say("Offline mode: not linked yet. In the tool's QR window choose Offline, tap 'Copy link', then 'Paste OFFLINE link' here.", "#fbbf24")
             }
         } else if (topic.isNotEmpty() && key.isNotEmpty()) {
             say("\u25CF Online mode: linked to the shop QR (works on any network)", "#4ade80")
         } else {
-            say("Online mode: not linked yet. Open Settings and tap 'Paste QR link'.", "#fbbf24")
+            say("Online mode: not linked yet. Open Settings and tap 'Paste ONLINE link'.", "#fbbf24")
         }
     }
 
-    private fun failText(): String {
+    private fun reason(e: Exception): String {
+        return e.javaClass.simpleName + (if (e.message.isNullOrEmpty()) "" else ": " + e.message!!.take(70))
+    }
+
+    private fun failText(e: Exception? = null): String {
+        val why = if (e != null) " [" + reason(e) + "]" else ""
         return if (mode == "offline") {
-            "Could not reach the shop PC. Same WiFi? Is Start Scan Bridge running? The photo is saved in the gallery."
+            "Could not reach the shop PC. Same WiFi? Is Start Scan Bridge running? The photo is saved in the gallery." + why
         } else {
-            "No internet connection. The photo is saved in the gallery."
+            "No internet connection. The photo is saved in the gallery." + why
         }
+    }
+
+    private fun codeText(code: Int): String {
+        return "Could not send (code " + code + (if (lastErr.isNotEmpty()) ": " + lastErr else "") + "). The photo is saved in the gallery."
     }
 
     // On a WiFi that has no internet, Android may keep using mobile data. For the shop PC we must use the WiFi network itself.
@@ -615,8 +688,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Sends one photo straight to the shop PC (offline mode). Same meta as the phone web page.
+    // Sends one photo straight to the shop PC (offline mode). The photo is locked with the PC's public key (same packet as the phone web page).
     private fun putLan(bytes: ByteArray, idx: Int): Int {
+        val pcPub = b64uDecode(lanPub)
+        if (pcPub == null || pcPub.size != 32) throw IllegalStateException("offline link has no lock key")
         val meta = JSONObject()
         meta.put("v", 3)
         meta.put("k", "photo")
@@ -624,7 +699,9 @@ class MainActivity : ComponentActivity() {
         meta.put("i", idx)
         meta.put("name", "passport_" + System.currentTimeMillis() + ".jpg")
         meta.put("type", "image/jpeg")
-        val hdr = URLEncoder.encode(meta.toString(), "UTF-8").replace("+", "%20")
+        val body = NaclBox.sealLan(pcPub, meta.toString(), bytes)
+        // the shop PC accepts exactly this header for locked uploads
+        val hdr = URLEncoder.encode("{\"v\":1,\"k\":\"encrypted\"}", "UTF-8").replace("+", "%20")
         val c = lanConnection(URL(lanBase + "/upload?k=" + URLEncoder.encode(lanToken, "UTF-8")))
         c.requestMethod = "POST"
         c.doOutput = true
@@ -632,9 +709,16 @@ class MainActivity : ComponentActivity() {
         c.readTimeout = 60000
         c.setRequestProperty("Content-Type", "application/octet-stream")
         c.setRequestProperty("X-Meta", hdr)
-        c.setFixedLengthStreamingMode(bytes.size)
-        c.outputStream.use { it.write(bytes) }
+        c.setFixedLengthStreamingMode(body.size)
+        c.outputStream.use { it.write(body) }
         val code = c.responseCode
+        lastErr = ""
+        if (code >= 400) {
+            try {
+                lastErr = (c.errorStream?.bufferedReader()?.readText() ?: "").trim().take(80)
+            } catch (e: Exception) {
+            }
+        }
         c.disconnect()
         return code
     }
@@ -643,33 +727,54 @@ class MainActivity : ComponentActivity() {
         return if (mode == "offline") putLan(jpeg, idx) else put(seal(jpeg))
     }
 
-    private fun linkDialog() {
+    private fun linkDialog(kind: String) {
+        val offline = kind == "offline"
         val et = EditText(this)
-        et.hint = "https://...#t=...&k=...  or  http://192.168...#m=lan&k=..."
+        et.hint = if (offline) "http://192.168...:5006/send#m=lan&k=...&p=..." else "https://...#t=...&k=..."
         et.setSingleLine()
         try {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
-            if (parseAny(clip) != null) et.setText(clip)
+            val fits = if (offline) isOfflineLink(clip) else (!isOfflineLink(clip) && parseLink(clip) != null)
+            if (fits) et.setText(clip)
         } catch (e: Exception) {
         }
         AlertDialog.Builder(this)
-            .setTitle("Shop QR link")
+            .setTitle(if (offline) "OFFLINE link (same WiFi)" else "ONLINE link (internet)")
             .setView(et)
             .setPositiveButton("Save") { _, _ ->
-                val p = parseAny(et.text.toString())
-                if (p == null) {
-                    say("That link is not valid. Use 'Copy link' in the QR window on the shop PC.", "#fb7185")
-                } else if (p.first) {
-                    topic = p.second
-                    key = p.third
-                    prefs.edit().putString("topic", topic).putString("key", key).apply()
-                    setMode("online")
+                val text = et.text.toString()
+                if (offline) {
+                    val o = parseOffline(text)
+                    if (o == null) {
+                        if (parseLink(text) != null) {
+                            say("That is an ONLINE link. Paste it with the 'Paste ONLINE link' button.", "#fb7185")
+                        } else {
+                            say("That link is not valid. In the QR window choose Offline and tap 'Copy link'.", "#fb7185")
+                        }
+                    } else if (o.third.isEmpty()) {
+                        say("This offline link has no lock key (old link). On the shop PC open the QR window, choose Offline, tap 'Copy link' again.", "#fb7185")
+                    } else {
+                        lanBase = o.first
+                        lanToken = o.second
+                        lanPub = o.third
+                        prefs.edit().putString("lanBase", lanBase).putString("lanToken", lanToken).putString("lanPub", lanPub).apply()
+                        setMode("offline")
+                    }
                 } else {
-                    lanBase = p.second
-                    lanToken = p.third
-                    prefs.edit().putString("lanBase", lanBase).putString("lanToken", lanToken).apply()
-                    setMode("offline")
+                    if (isOfflineLink(text)) {
+                        say("That is an OFFLINE link. Paste it with the 'Paste OFFLINE link' button.", "#fb7185")
+                    } else {
+                        val p = parseLink(text)
+                        if (p == null) {
+                            say("That link is not valid. In the QR window choose Online and tap 'Copy link'.", "#fb7185")
+                        } else {
+                            topic = p.first
+                            key = p.second
+                            prefs.edit().putString("topic", topic).putString("key", key).apply()
+                            setMode("online")
+                        }
+                    }
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -700,10 +805,10 @@ class MainActivity : ComponentActivity() {
                 } else if (code == 429) {
                     say("Too many uploads. Wait a minute and try again. (Photo is in the gallery)", "#fbbf24")
                 } else {
-                    say("Could not send (code $code). The photo is saved in the gallery.", "#fb7185")
+                    say(codeText(code), "#fb7185")
                 }
             } catch (e: Exception) {
-                say(failText(), "#fb7185")
+                say(failText(e), "#fb7185")
             }
         }
     }
@@ -717,6 +822,7 @@ class MainActivity : ComponentActivity() {
         io.execute {
             var ok = 0
             var lastCode = 0
+            var lastEx = ""
             for ((i, u) in uris.withIndex()) {
                 say((if (mode == "offline") "Sending photo " else "Locking and sending photo ") + (i + 1) + " of " + uris.size + "...", "#7dd3fc")
                 try {
@@ -729,6 +835,7 @@ class MainActivity : ComponentActivity() {
                     }
                 } catch (e: Exception) {
                     lastCode = -1
+                    lastEx = " [" + reason(e) + "]"
                 }
             }
             sentCount += ok
@@ -737,9 +844,9 @@ class MainActivity : ComponentActivity() {
             } else if (lastCode == 429) {
                 say("Too many uploads. " + ok + " of " + uris.size + " sent. Wait a minute and send the rest again.", "#fbbf24")
             } else if (lastCode == -1) {
-                say(ok.toString() + " of " + uris.size + " sent. " + (if (mode == "offline") "Could not reach the shop PC (same WiFi? Start Scan Bridge running?) or the photo could not be read." else "No internet connection or the photo could not be read."), "#fb7185")
+                say(ok.toString() + " of " + uris.size + " sent. " + (if (mode == "offline") "Could not reach the shop PC (same WiFi? Start Scan Bridge running?) or the photo could not be read." else "No internet connection or the photo could not be read.") + lastEx, "#fb7185")
             } else {
-                say(ok.toString() + " of " + uris.size + " sent (code " + lastCode + "). Please try again.", "#fb7185")
+                say(ok.toString() + " of " + uris.size + " sent (code " + lastCode + (if (lastErr.isNotEmpty()) ": " + lastErr else "") + "). Please try again.", "#fb7185")
             }
         }
     }
